@@ -28,6 +28,21 @@ describe('musely-backend (e2e)', () => {
       .expect(200)
       .expect({ status: 'ok', service: 'musely-backend' }));
 
+  it('GET /api/health/ready → MySQL · Prisma 준비 완료 (로컬 DB 실행 필요)', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/api/health/ready')
+      .expect(200);
+    expect(res.body).toEqual({
+      status: 'ok',
+      service: 'musely-backend',
+      checks: { server: 'up', database: 'up', prisma: 'up' },
+    });
+    // 연결 정보가 응답에 섞이지 않음
+    expect(JSON.stringify(res.body)).not.toMatch(
+      /mysql:|127\.0\.0\.1|password/i,
+    );
+  });
+
   it('전역 prefix: /health 는 404', () =>
     request(app.getHttpServer()).get('/health').expect(404));
 

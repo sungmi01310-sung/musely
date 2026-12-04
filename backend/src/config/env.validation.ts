@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  Matches,
   IsOptional,
   IsString,
   IsUrl,
@@ -61,15 +62,17 @@ export class EnvironmentVariables {
   @IsBoolean()
   SWAGGER_ENABLED?: boolean;
 
-  /* ── STEP 07에서 사용 (지금은 운영 환경에서만 필수) ── */
+  /* ── MySQL (STEP 07-1부터 필수) ── */
 
-  @ValidateIf(
-    (o: EnvironmentVariables) =>
-      isProduction(o) || o.DATABASE_URL !== undefined,
-  )
+  /** mysql://USER:PASSWORD@HOST:PORT/DATABASE — npm run db:init 이 로컬 값을 .env에 작성 */
   @IsString()
-  @MinLength(1)
-  DATABASE_URL?: string;
+  @Matches(/^mysql:\/\/[^/]+\/[^/?]+/, {
+    message:
+      'DATABASE_URL must look like mysql://USER:PASSWORD@HOST:PORT/DATABASE',
+  })
+  DATABASE_URL: string;
+
+  /* ── STEP 07-2에서 사용 (지금은 운영 환경에서만 필수) ── */
 
   @IsString()
   REDIS_HOST = 'localhost';

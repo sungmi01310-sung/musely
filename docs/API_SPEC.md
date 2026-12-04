@@ -61,8 +61,10 @@
 | 메서드 | 경로 | 인증 | 응답 | 상태 |
 |---|---|---|---|---|
 | GET | `/health` | - | 200 `{ "status": "ok", "service": "musely-backend" }` | ✅ |
+| GET | `/health/ready` | - | 200 / **503** `{ "status": "ok" \| "error", "service", "checks": { "server", "database", "prisma" } }` | ✅ STEP 07-1 |
 
-MySQL · Redis 연결 검사(readiness)는 STEP 07에서 별도로 추가한다. `/health`는 DB가 죽어도 200(프로세스 생존 확인용).
+- `/health`(liveness): 프로세스 생존만 확인 — DB가 내려가도 200(불필요한 재시작 방지).
+- `/health/ready`(readiness): `database` = MySQL `SELECT 1`, `prisma` = Prisma 모델 쿼리(Migration 적용 · 클라이언트 정상). 하나라도 `down`이면 **503**. 연결 문자열 · 오류 원인은 응답에 넣지 않는다. Redis 점검은 STEP 07-2에서 `checks.redis`로 추가.
 
 ### Auth
 | 메서드 | 경로 | 인증 | 요청 | 응답 | 상태 |
@@ -131,11 +133,14 @@ MySQL · Redis 연결 검사(readiness)는 STEP 07에서 별도로 추가한다.
 {
   "id": "prd_...", "name": "카밍 배리어 세럼", "brand": "Atelier Calme", "category": "serum",
   "ingredients": [{ "name": "판테놀" }, { "name": "변성알코올", "avoidCode": "alcohol" }, { "name": "살리실산(BHA)", "activeCode": "aha_bha" }],
+  "ingredientDataStatus": "VERIFIED",        // UNKNOWN | SAMPLE | VERIFIED
   "keyIngredients": ["판테놀", "세라마이드 NP"],
-  "description": "…", "imageUrl": "https://…", "createdAt": "…", "updatedAt": "…"
+  "description": "…", "imageUrl": "/images/serum-marble.jpg", "isSample": false, "createdAt": "…", "updatedAt": "…"
 }
 // category: toner serum ampoule cream gel_cream balm pad cleanser sunscreen (표시 라벨은 프론트엔드)
 // ingredients[].avoidCode / activeCode: 기피 성분 하드 필터 · 성분 조합 검수에 사용
+// ingredients: null = 성분 정보 없음(UNKNOWN) — "[] (성분 없음)"과 다름. 미확인 제품은 기피 성분이 있는 사용자에게 추천하지 않음
+// imageUrl: http(s) URL 또는 /로 시작하는 경로. 삭제는 soft delete(목록 · 상세에서 제외, 추천 히스토리 스냅샷은 유지)
 ```
 
 ### Fragrances (향수)
@@ -151,12 +156,15 @@ MySQL · Redis 연결 검사(readiness)는 STEP 07에서 별도로 추가한다.
 // Fragrance
 {
   "id": "frg_...", "name": "우드 앤 리넨", "brand": "Maison Lune",
-  "family": "woody", "families": ["woody", "musk"], "concentration": "오 드 퍼퓸",
-  "topNotes": ["베르가못"], "heartNotes": ["아이리스"], "baseNotes": ["샌달우드"],
+  "scentFamilies": ["woody", "musk"],         // 첫 번째 = 대표 계열
+  "concentration": "오 드 퍼퓸",
+  "topNotes": ["베르가못"], "heartNotes": ["아이리스"], "baseNotes": ["샌달우드"],   // 향 노트(분위기)
   "occasions": ["daily", "office"],
-  "ingredients": [{ "name": "변성알코올", "avoidCode": "alcohol" }, { "name": "향료", "avoidCode": "fragrance" }],
-  "description": "…", "imageUrl": "https://…", "createdAt": "…", "updatedAt": "…"
+  "ingredients": [{ "name": "변성알코올", "avoidCode": "alcohol" }, { "name": "향료", "avoidCode": "fragrance" }],  // 실제 구성 성분
+  "ingredientDataStatus": "VERIFIED",
+  "description": "…", "imageUrl": "https://…", "isSample": false, "createdAt": "…", "updatedAt": "…"
 }
+// 향 노트와 구성 성분은 다른 정보 — 기피 성분 필터는 ingredients로만 판단
 ```
 
 ### Recommendations (AI 추천)
@@ -208,6 +216,8 @@ MySQL · Redis 연결 검사(readiness)는 STEP 07에서 별도로 추가한다.
 |---|---|---|---|---|---|
 | POST | `/feedback` | ✅ | `{ "recommendationId", "sentiment": "LIKE" \| "DISLIKE", "comment?": "≤500자" }` | 201 `Feedback` · 404(내 추천 아님) | 🟡 |
 
+- 회원당 추천 결과별 1개 — 다시 보내면 갱신(DB `UNIQUE(memberId, recommendationId)`). API `sentiment` = DB `feedbacks.rating`.
+
 ## 3. 프론트엔드 타입과의 차이 (STEP 08 연동 때 정리)
 
 프론트엔드는 아직 Mock이라 실제 API 호출 코드(`lib/recommendation/http-adapter.ts`, `lib/api/*`)는 쓰이지 않는다. 연동 전에 아래를 맞춘다.
@@ -228,3 +238,4 @@ MySQL · Redis 연결 검사(readiness)는 STEP 07에서 별도로 추가한다.
 
 ## 4. 변경 이력
 - v0.1 (STEP 06): 초안. Health만 구현, 나머지는 DTO · 검증 · Swagger까지.
+- v0.2 (STEP 07-1): `GET /health/ready` 추가. DB 설계에 맞춰 Product · Fragrance 응답 변경 — `ingredients` nullable + `ingredientDataStatus`, `isSample`, 향수 `family/families` → `scentFamilies`, `imageUrl`에 `/` 경로 허용. 추천 유형은 API 소문자 · DB 대문자 ENUM(서비스에서 변환). 도메인 API는 여전히 501(STEP 07-2부터 구현).

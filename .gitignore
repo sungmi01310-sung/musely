@@ -21,3 +21,6 @@ Thumbs.db
 
 # logs
 *.log
+
+# Prisma 생성 코드 (npm run prisma:generate 로 재생성)
+backend/src/generated/

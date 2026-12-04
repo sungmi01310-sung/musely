@@ -5,7 +5,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'coverage/**', 'node_modules/**', '.agents/**', '.claude/**', 'eslint.config.mjs', 'vitest.config*.ts'] },
+  { ignores: ['src/generated/**', 'dist/**', 'coverage/**', 'node_modules/**', '.agents/**', '.claude/**', 'eslint.config.mjs', 'vitest.config*.ts'] },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,
   prettier,

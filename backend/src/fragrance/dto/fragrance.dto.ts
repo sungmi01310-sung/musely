@@ -2,45 +2,42 @@ import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   ArrayUnique,
   IsArray,
   IsIn,
   IsOptional,
   IsString,
-  IsUrl,
   Length,
+  Matches,
   MaxLength,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto.js';
 import { OCCASIONS, SCENT_FAMILIES } from '../../common/types/beauty.js';
-import { IngredientDto } from '../../product/dto/product.dto.js';
+import {
+  IMAGE_URL_PATTERN,
+  INGREDIENT_DATA_STATUSES,
+  IngredientDto,
+} from '../../product/dto/product.dto.js';
 
+/**
+ * 향수 — 향 노트(top/heart/base: 향의 분위기)와 ingredients(실제 구성 성분)는 서로 다른 정보입니다.
+ * 기피 성분 필터(알코올 · 향료 · 에센셜오일 등)는 ingredients로만 판단합니다.
+ */
 export class FragranceResponseDto {
-  @ApiProperty({ example: 'frg_01JD7K2Q8R' })
-  id: string;
-
-  @ApiProperty({ example: '우드 앤 리넨' })
-  name: string;
-
-  @ApiProperty({ example: 'Maison Lune' })
-  brand: string;
-
-  @ApiProperty({
-    enum: SCENT_FAMILIES,
-    example: 'woody',
-    description: '대표 향 계열',
-  })
-  family: string;
+  @ApiProperty({ example: '0193a5f2-7c1e-7b3a-9f4e-2d8c1a6b5e71' }) id: string;
+  @ApiProperty({ example: '우드 앤 리넨' }) name: string;
+  @ApiProperty({ example: 'Maison Lune' }) brand: string;
 
   @ApiProperty({
     enum: SCENT_FAMILIES,
     isArray: true,
     example: ['woody', 'musk'],
-    description: '함께 매칭되는 계열',
+    description: '첫 번째가 대표 계열',
   })
-  families: string[];
+  scentFamilies: string[];
 
   @ApiProperty({
     example: '오 드 퍼퓸',
@@ -52,21 +49,22 @@ export class FragranceResponseDto {
 
   @ApiProperty({ type: [String], example: ['베르가못', '카다멈'] })
   topNotes: string[];
-
   @ApiProperty({ type: [String], example: ['아이리스', '시더우드'] })
   heartNotes: string[];
-
   @ApiProperty({ type: [String], example: ['샌달우드', '화이트 머스크'] })
   baseNotes: string[];
-
   @ApiProperty({ enum: OCCASIONS, isArray: true, example: ['daily', 'office'] })
   occasions: string[];
 
   @ApiProperty({
     type: [IngredientDto],
-    description: '알코올 · 향료 · 에센셜오일 등 기피 성분 필터용',
+    nullable: true,
+    description: '실제 구성 성분 — null = 정보 없음(UNKNOWN)',
   })
-  ingredients: IngredientDto[];
+  ingredients: IngredientDto[] | null;
+
+  @ApiProperty({ enum: INGREDIENT_DATA_STATUSES, example: 'VERIFIED' })
+  ingredientDataStatus: string;
 
   @ApiProperty({
     example: '포근한 리넨 위로 번지는 우디 향',
@@ -76,17 +74,15 @@ export class FragranceResponseDto {
   description: string | null;
 
   @ApiProperty({
-    example: 'https://cdn.musely.app/fragrances/wood-linen.jpg',
+    example: '/images/fragrance-clear.jpg',
     nullable: true,
     type: String,
   })
   imageUrl: string | null;
 
-  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' })
-  createdAt: string;
-
-  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' })
-  updatedAt: string;
+  @ApiProperty({ example: false }) isSample: boolean;
+  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' }) createdAt: string;
+  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' }) updatedAt: string;
 }
 
 export class CreateFragranceDto {
@@ -100,19 +96,17 @@ export class CreateFragranceDto {
   @Length(1, 60)
   brand: string;
 
-  @ApiProperty({ enum: SCENT_FAMILIES, example: 'woody' })
-  @IsIn(SCENT_FAMILIES)
-  family: string;
-
   @ApiProperty({
     enum: SCENT_FAMILIES,
     isArray: true,
     example: ['woody', 'musk'],
+    description: '첫 번째가 대표 계열',
   })
   @IsArray()
+  @ArrayMinSize(1)
   @ArrayUnique()
   @IsIn(SCENT_FAMILIES, { each: true })
-  families: string[];
+  scentFamilies: string[];
 
   @ApiPropertyOptional({ example: '오 드 퍼퓸', nullable: true, type: String })
   @ValidateIf((_, v) => v !== undefined && v !== null)
@@ -120,21 +114,21 @@ export class CreateFragranceDto {
   @Length(1, 40)
   concentration?: string | null;
 
-  @ApiProperty({ type: [String], example: ['베르가못', '카다멈'] })
+  @ApiProperty({ type: [String], example: ['베르가못'] })
   @IsArray()
   @ArrayMaxSize(10)
   @IsString({ each: true })
   @Length(1, 40, { each: true })
   topNotes: string[];
 
-  @ApiProperty({ type: [String], example: ['아이리스', '시더우드'] })
+  @ApiProperty({ type: [String], example: ['베르가못'] })
   @IsArray()
   @ArrayMaxSize(10)
   @IsString({ each: true })
   @Length(1, 40, { each: true })
   heartNotes: string[];
 
-  @ApiProperty({ type: [String], example: ['샌달우드', '화이트 머스크'] })
+  @ApiProperty({ type: [String], example: ['베르가못'] })
   @IsArray()
   @ArrayMaxSize(10)
   @IsString({ each: true })
@@ -147,12 +141,22 @@ export class CreateFragranceDto {
   @IsIn(OCCASIONS, { each: true })
   occasions: string[];
 
-  @ApiProperty({ type: [IngredientDto] })
+  @ApiPropertyOptional({
+    type: [IngredientDto],
+    nullable: true,
+    description: '모르면 null 또는 생략 (UNKNOWN)',
+  })
+  @ValidateIf((_, v) => v !== undefined && v !== null)
   @IsArray()
   @ArrayMaxSize(100)
   @ValidateNested({ each: true })
   @Type(() => IngredientDto)
-  ingredients: IngredientDto[];
+  ingredients?: IngredientDto[] | null;
+
+  @ApiPropertyOptional({ enum: INGREDIENT_DATA_STATUSES })
+  @IsOptional()
+  @IsIn(INGREDIENT_DATA_STATUSES)
+  ingredientDataStatus?: string;
 
   @ApiPropertyOptional({
     example: '포근한 리넨 위로 번지는 우디 향',
@@ -170,14 +174,20 @@ export class CreateFragranceDto {
     type: String,
   })
   @ValidateIf((_, v) => v !== undefined && v !== null)
-  @IsUrl({ require_protocol: true })
+  @Matches(IMAGE_URL_PATTERN, {
+    message: 'imageUrl must be an http(s) URL or a path starting with /',
+  })
+  @MaxLength(500)
   imageUrl?: string | null;
 }
 
 export class UpdateFragranceDto extends PartialType(CreateFragranceDto) {}
 
 export class FragranceListQueryDto extends PaginationQueryDto {
-  @ApiPropertyOptional({ enum: SCENT_FAMILIES })
+  @ApiPropertyOptional({
+    enum: SCENT_FAMILIES,
+    description: '이 계열을 포함한 향수',
+  })
   @IsOptional()
   @IsIn(SCENT_FAMILIES)
   family?: string;
@@ -193,15 +203,8 @@ export class FragranceListQueryDto extends PaginationQueryDto {
 }
 
 export class FragranceListResponseDto {
-  @ApiProperty({ type: [FragranceResponseDto] })
-  items: FragranceResponseDto[];
-
-  @ApiProperty({ example: 12 })
-  total: number;
-
-  @ApiProperty({ example: 1 })
-  page: number;
-
-  @ApiProperty({ example: 20 })
-  limit: number;
+  @ApiProperty({ type: [FragranceResponseDto] }) items: FragranceResponseDto[];
+  @ApiProperty({ example: 12 }) total: number;
+  @ApiProperty({ example: 1 }) page: number;
+  @ApiProperty({ example: 20 }) limit: number;
 }

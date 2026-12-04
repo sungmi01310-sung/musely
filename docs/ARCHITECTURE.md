@@ -12,7 +12,7 @@
    ▼
 [NestJS API] (backend/, :10000, /api)
    │    - 인증(JWT) · 회원 · 프로필 · 카탈로그 · 추천 Job · 피드백
-   │    - MySQL(Prisma) · Redis ← STEP 07
+   │    - MySQL 8.4(Prisma 7) ✅ STEP 07-1 · Redis ← STEP 07-2
    ▼
 [AI 서비스 ai-core] (FastAPI · LangGraph · Vector DB · LLM — 나연 담당)
         - POST /jobs, GET /jobs/{jobId}
@@ -25,7 +25,7 @@
 ```text
 musely/
 ├── frontend/   Next.js 16 · React 19 · Tailwind v4        (STEP 01–05 ✅)
-├── backend/    NestJS 12 · TypeScript · Vitest            (STEP 06 ✅ 기본 구조)
+├── backend/    NestJS 12 · Prisma 7 · MySQL 8.4 · Vitest  (STEP 06 ✅ · 07-1 ✅)
 ├── docs/       설계 문서
 ├── CLAUDE.md   개발 원칙
 └── README.md
@@ -41,16 +41,20 @@ backend/src/
 ├── app.setup.ts         전역 설정 (prefix · CORS · ValidationPipe · 예외 필터 · Swagger)
 ├── app.module.ts        CoreModule + 도메인 모듈
 ├── config/              환경 변수 검증 (class-validator)
-├── core/                전역 인프라 — Config ✅ / prisma · redis · jwt ⏳ STEP 07
+├── core/                전역 인프라 — Config ✅ · prisma/(PrismaService) ✅ / redis · jwt ⏳ STEP 07-2
 ├── common/
 │   ├── decorators/      @Auth(...roles) · @CurrentMember() · @ApiErrorResponses()
 │   ├── filters/         AllExceptionsFilter (오류 응답 통일)
 │   ├── exceptions/      notImplemented() → 501
 │   ├── dto/             ErrorResponseDto · PaginationQueryDto
 │   └── types/           MemberRole · AuthenticatedMember · 뷰티 코드값
-├── health/              GET /api/health ✅
+├── health/              GET /api/health (liveness) · /api/health/ready (MySQL · Prisma) ✅
+├── generated/prisma/    Prisma Client (자동 생성, Git 제외)
 ├── auth/  member/  profile/  product/  fragrance/  recommendation/  feedback/   🟡
 └── ai/                  AiClient(추상) · MockAiClient · HttpAiClient · ai-job.mapper ✅
+
+backend/prisma/          schema.prisma · migrations/ · seed.ts   (prisma.config.ts는 backend/ 루트)
+backend/scripts/         local-mysql.mjs — 포터블 MySQL init · start · stop
 ```
 
 - **Controller**는 HTTP만 담당(파라미터 · 상태 코드 · 서비스 1회 호출), **Service**가 규칙을 담당한다. DTO는 요청 검증과 Swagger 문서를 겸한다.
@@ -93,29 +97,15 @@ GET /api/recommendations/{id} ─▶ 저장된 결과
 - **기피 성분은 어떤 경우에도 완화하지 않는다.** AI가 `relaxationLevel > 0`을 주더라도 NestJS가 결과 저장 전에 제품 DB 성분과 대조해 기피 성분이 든 후보를 제거한다(이중 검사, STEP 09).
 - AI 오류 → HTTP: 연결 실패 503 · 시간 초과 504 · 이상 응답 502. AI 내부 오류 메시지는 로그에만 남긴다.
 
-## 5. 데이터 모델 초안 (Prisma 스키마는 STEP 07)
+## 5. 데이터베이스 (STEP 07-1 ✅)
 
-| 모델 | 주요 필드 | 비고 |
-|---|---|---|
-| Member | id, email(unique), passwordHash, name?, role(USER/ADMIN), createdAt, updatedAt | 명칭 `Member`로 통일 |
-| BeautyProfile | id, memberId(unique), skinType, concerns, avoidIngredients, currentActives, preferredScentFamilies, occasion?, createdAt, updatedAt | 회원당 1개 |
-| Product | id, name, brand, category, ingredients, keyIngredients, description?, imageUrl?, createdAt, updatedAt | |
-| Fragrance | id, name, brand, family, families, concentration?, topNotes, heartNotes, baseNotes, occasions, ingredients, description?, imageUrl? | |
-| RecommendationJob | id, memberId, profileId, profileSnapshot, track, status, aiJobId?, recommendationId?, errorCode?, createdAt, finishedAt? | |
-| Recommendation | id, jobId(unique), memberId, track, summary, items(cosmetics · fragrances), cautions, relaxationLevel, blockedBy, createdAt, deletedAt? | 히스토리 삭제는 soft delete |
-| Feedback | id, recommendationId, memberId, sentiment(LIKE/DISLIKE), comment?, createdAt | 추천당 1개(갱신) |
+상세 설계는 **[DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)** (ERD · 컬럼 · 제약조건 · JSON 선택 이유 · 실행 방법).
 
-### MySQL에서 배열 데이터를 어떻게 저장할까
-MySQL은 PostgreSQL처럼 Prisma scalar list(`String[]`)를 지원하지 않는다. 필드별로 판단했다.
-
-| 데이터 | 선택 | 이유 |
-|---|---|---|
-| 프로필의 concerns · avoidIngredients · currentActives · preferredScentFamilies | **JSON 컬럼** | 항상 프로필 단위로 통째로 읽고 쓰며, DB에서 "고민별 회원 검색"이 필요 없음 |
-| profileSnapshot · 추천 items · cautions · blockedBy | **JSON 컬럼** | 추천 당시 값을 그대로 보존(이후 제품이 바뀌어도 히스토리 유지) |
-| 향수 노트(top/heart/base) · families · occasions | **JSON 컬럼** | 카드 표시용, 검색 대상 아님 |
-| 제품 · 향수 **성분** | **초안: JSON** → 성분 검색 · 통계가 필요해지면 `Ingredient` + `ProductIngredient` 조인 테이블로 전환 | 기피 성분 필터는 AI(Vector DB)와 NestJS 검증에서 메모리로 처리. 관리자 화면에서 "이 성분을 포함한 제품 찾기"가 필요해지면 관계형이 유리 |
-
-JSON 컬럼은 Prisma에서 `Json` 타입이라 TypeScript 타입이 느슨해진다 → 저장 전에 DTO(class-validator)로 검증하고, 읽을 때 타입 가드를 거친다.
+- MySQL 8.4 LTS(로컬: 관리자 권한 없는 포터블 설치, `npm run db:*`) · DB `musely` · utf8mb4 · UTC
+- Prisma 7: `prisma.config.ts`(CLI 설정) + `@prisma/adapter-mariadb`(앱 연결) + 생성 코드 `src/generated/prisma`
+- **PrismaService**: CoreModule → PrismaModule이 제공하는 싱글턴. 도메인 서비스는 `constructor(private readonly prisma: PrismaService)`로 주입받는다. 요청마다 클라이언트를 만들지 않으며, DB가 내려가도 앱은 뜨고 readiness(`/api/health/ready`)가 503을 알린다.
+- 7개 테이블: members · beauty_profiles · products · fragrances · recommendation_jobs · recommendations · feedbacks
+- 핵심 결정: 목록형은 JSON 컬럼 · 추천 결과는 당시 제품 정보 스냅샷 · Job당 결과 1개(UNIQUE) · 성분 "미확인(NULL/UNKNOWN)"과 "없음" 구분 · Cascade Delete 미사용
 
 ## 6. 프론트엔드 구조와 역할 분리
 

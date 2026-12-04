@@ -21,8 +21,18 @@
 - 구현 전 기능은 `notImplemented()`로 **501**을 반환한다(성공을 가장하지 않음).
 - AI 서비스는 `AiClient`(abstract class) 뒤에 숨긴다. `AI_CLIENT=mock|http`로 교체.
 
+## Prisma 7 (설정 방식을 Prisma 6와 섞지 않는다)
+- CLI 설정은 `prisma.config.ts`(DB URL · shadow DB · seed). 스키마 `datasource`에는 URL을 쓰지 않는다.
+- 생성기 `prisma-client`(ESM, `importFileExtension = "js"`) → `src/generated/prisma`(Git 제외, `npm install` 시 자동 생성). import는 `../generated/prisma/client.js`.
+- 앱 연결은 드라이버 어댑터 `PrismaMariaDb`(MySQL). 커넥션 풀 크기는 어댑터 옵션. URL 파라미터(`connection_limit`)는 무시됨.
+- `PrismaService`(core/prisma)만 사용 — `new PrismaClient()`를 서비스 안에서 만들지 않는다(seed 스크립트 제외).
+- `migrate dev`는 generate · seed를 자동 실행하지 않는다. 스키마 변경 후 `npm run prisma:generate`.
+- `migrate reset` 등 파괴적 명령은 Prisma가 AI 에이전트 실행을 막는다. **사용자 확인 없이 우회하지 않는다.**
+- 오류 코드: P2002(Unique 위반), P2003(외래키 위반). 오류 메시지에는 접속 정보가 섞일 수 있어 코드만 로그.
+
 ## 명령
-`npm run start:dev` · `npm run build` · `npm run lint` · `npm run typecheck` · `npm test` · `npm run test:e2e`
+`npm run start:dev` · `npm run build` · `npm run lint` · `npm run typecheck` · `npm test` · `npm run test:e2e`(로컬 MySQL 필요)
+`npm run db:init|db:start|db:stop|db:status` · `npm run prisma:migrate|prisma:deploy|prisma:status|prisma:generate|prisma:studio` · `npm run db:seed`
 
 ## 사용하지 않는 것
 NestJS Observe(`@nestjs/observe`) · Mau 배포는 제거했다(외부 SaaS, 스택 외). 다시 추가하지 않는다.

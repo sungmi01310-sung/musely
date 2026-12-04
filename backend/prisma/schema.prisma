@@ -1,0 +1,274 @@
+// ──────────────────────────────────────────────────────────────
+// musely 데이터베이스 스키마 (MySQL 8.4 · Prisma 7)
+// 설계 설명: docs/DATABASE_SCHEMA.md
+//
+// 원칙
+// - ID는 UUID v7 문자열(시간 순 정렬 → 인덱스 효율), 테이블명은 snake_case 복수형
+// - 목록형 데이터는 JSON 컬럼 (MySQL은 Prisma scalar list 미지원) — 저장 전 DTO로 검증
+// - 삭제 정책이 확정되지 않아 Cascade Delete를 쓰지 않음 (필수 관계는 기본 Restrict)
+// - 추천 결과는 당시 제품 정보 · 이유를 스냅샷으로 보존 → 제품 수정 · 삭제와 무관하게 히스토리 유지
+// - 기피 성분은 어떤 경우에도 자동 완화하지 않음 (relaxationLevel과 무관)
+// ──────────────────────────────────────────────────────────────
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  runtime             = "nodejs"
+  moduleFormat        = "esm"
+  // NestJS 프로젝트가 ESM(nodenext)이라 생성 코드도 .js 확장자로 import
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ── Enum ──────────────────────────────────────────────────────
+
+enum MemberRole {
+  USER
+  ADMIN
+}
+
+/// 프론트엔드 · API 코드값과 같은 소문자 (frontend/src/lib/profile/options.ts)
+enum SkinType {
+  dry
+  oily
+  combination
+  sensitive
+}
+
+enum Occasion {
+  daily
+  office
+  date
+  special
+}
+
+/// 추천 유형 — API에서는 소문자(cosmetic · fragrance · both)로 주고받고 서비스에서 변환
+enum RecommendationTrack {
+  COSMETIC
+  FRAGRANCE
+  BOTH
+}
+
+enum RecommendationJobStatus {
+  PENDING
+  RUNNING
+  DONE
+  FAILED
+}
+
+/// 성분 데이터 신뢰도 — "성분 정보 없음"과 "실제로 그 성분이 없음"을 구분
+enum IngredientDataStatus {
+  /// 성분 정보를 아직 모름 (ingredients = null) → 기피 성분이 있는 사용자에게는 추천하지 않음
+  UNKNOWN
+  /// 가상의 샘플 성분표 (개발 · 테스트용, 실제 제품 아님)
+  SAMPLE
+  /// 제조사 · 공식 출처로 확인된 성분표
+  VERIFIED
+}
+
+enum FeedbackRating {
+  LIKE
+  DISLIKE
+}
+
+// ── 회원 ──────────────────────────────────────────────────────
+
+model Member {
+  id           String     @id @default(uuid(7)) @db.VarChar(36)
+  email        String     @unique @db.VarChar(254)
+  /// bcrypt 해시만 저장 (평문 저장 금지)
+  passwordHash String     @db.VarChar(255)
+  name         String?    @db.VarChar(20)
+  role         MemberRole @default(USER)
+  createdAt    DateTime   @default(now()) @db.DateTime(3)
+  updatedAt    DateTime   @updatedAt @db.DateTime(3)
+
+  profile            BeautyProfile?
+  recommendationJobs RecommendationJob[]
+  recommendations    Recommendation[]
+  feedbacks          Feedback[]
+
+  @@map("members")
+}
+
+/// 회원당 하나의 "현재" 뷰티 프로필 (추천 당시 값은 RecommendationJob.profileSnapshot에 보존)
+model BeautyProfile {
+  id       String @id @default(uuid(7)) @db.VarChar(36)
+  memberId String @unique @db.VarChar(36)
+  member   Member @relation(fields: [memberId], references: [id])
+
+  skinType               SkinType
+  /// string[] — 피부 고민 코드 (예: ["acne","redness"])
+  concerns               Json
+  /// string[] — 기피 성분: 기본 코드(alcohol · fragrance · paraben · essential_oil) 또는 직접 입력한 성분명
+  avoidIngredients       Json
+  /// string[] — 사용 중인 액티브 성분 코드
+  currentActives         Json
+  /// string[] — 선호 향 계열, 향 단계를 건너뛰면 []
+  preferredScentFamilies Json
+  /// 향 단계를 건너뛰거나 선택하지 않으면 null
+  occasion               Occasion?
+
+  createdAt DateTime @default(now()) @db.DateTime(3)
+  updatedAt DateTime @updatedAt @db.DateTime(3)
+
+  recommendationJobs RecommendationJob[]
+
+  @@map("beauty_profiles")
+}
+
+// ── 카탈로그 ──────────────────────────────────────────────────
+
+model Product {
+  id       String @id @default(uuid(7)) @db.VarChar(36)
+  name     String @db.VarChar(100)
+  brand    String @db.VarChar(60)
+  /// 코드값 (toner · serum · ampoule · cream · gel_cream · balm · pad · cleanser · sunscreen) — 화면 라벨은 프론트엔드
+  category String @db.VarChar(30)
+
+  /// {name, avoidCode?, activeCode?}[] — null이면 성분 정보 없음(UNKNOWN)
+  ingredients          Json?
+  ingredientDataStatus IngredientDataStatus @default(UNKNOWN)
+  /// string[] — 카드에 보여줄 주요 성분
+  keyIngredients       Json
+
+  description String? @db.Text
+  imageUrl    String? @db.VarChar(500)
+  /// 가상의 테스트 제품 여부 (seed)
+  isSample    Boolean @default(false)
+
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+  updatedAt DateTime  @updatedAt @db.DateTime(3)
+  /// 관리자 삭제는 soft delete (추천 히스토리 · AI 인덱스와의 관계 보호)
+  deletedAt DateTime? @db.DateTime(3)
+
+  @@index([category])
+  @@index([brand])
+  @@index([deletedAt])
+  @@map("products")
+}
+
+model Fragrance {
+  id    String @id @default(uuid(7)) @db.VarChar(36)
+  name  String @db.VarChar(100)
+  brand String @db.VarChar(60)
+
+  /// string[] — 향 계열 코드, 첫 번째가 대표 계열 (예: ["woody","musk"])
+  scentFamilies Json
+  /// 부향률 · 제형 (예: "오 드 퍼퓸", "퍼퓸 오일")
+  concentration String? @db.VarChar(40)
+  /// string[] — 향 노트(분위기 표현). 실제 구성 성분과는 다른 정보
+  topNotes      Json
+  heartNotes    Json
+  baseNotes     Json
+  /// string[] — 어울리는 사용 상황 코드
+  occasions     Json
+
+  /// 실제 구성 성분 (알코올 · 향료 · 에센셜오일 등 기피 성분 필터용) — 노트와 별개, null이면 정보 없음
+  ingredients          Json?
+  ingredientDataStatus IngredientDataStatus @default(UNKNOWN)
+
+  description String? @db.Text
+  imageUrl    String? @db.VarChar(500)
+  isSample    Boolean @default(false)
+
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+  updatedAt DateTime  @updatedAt @db.DateTime(3)
+  deletedAt DateTime? @db.DateTime(3)
+
+  @@index([brand])
+  @@index([deletedAt])
+  @@map("fragrances")
+}
+
+// ── 추천 ──────────────────────────────────────────────────────
+
+/// 추천 요청 1건 — Lazy Relay Polling으로 상태가 갱신됨
+model RecommendationJob {
+  id              String         @id @default(uuid(7)) @db.VarChar(36)
+  memberId        String         @db.VarChar(36)
+  member          Member         @relation(fields: [memberId], references: [id])
+  /// 요청에 사용한 현재 프로필 (프로필은 계속 수정되므로 근거는 아래 스냅샷으로 보존)
+  /// 프로필이 삭제되면 연결만 끊고(SET NULL) 추천 기록과 스냅샷은 그대로 둠
+  profileId       String?        @db.VarChar(36)
+  profile         BeautyProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
+  /// 요청 당시 BeautyProfile 전체 값 (이후 프로필을 수정해도 변하지 않음)
+  profileSnapshot Json
+
+  track        RecommendationTrack
+  status       RecommendationJobStatus @default(PENDING)
+  /// ai-core가 발급한 Job ID (요청 전 · 요청 실패 시 null)
+  aiJobId      String?                 @unique @db.VarChar(100)
+  /// 사용자용 오류 코드 (SERVER_ERROR · TIMEOUT …)
+  errorCode    String?                 @db.VarChar(50)
+  /// 내부 확인용 짧은 설명 — API 응답에 그대로 노출하지 않음
+  errorMessage String?                 @db.VarChar(500)
+
+  createdAt   DateTime  @default(now()) @db.DateTime(3)
+  updatedAt   DateTime  @updatedAt @db.DateTime(3)
+  completedAt DateTime? @db.DateTime(3)
+
+  recommendation Recommendation?
+
+  @@index([memberId, createdAt])
+  @@index([status])
+  @@index([profileId])
+  @@map("recommendation_jobs")
+}
+
+/// 완료된 추천 결과 — Job당 최대 1개 (jobId unique: 동시에 여러 번 폴링해도 중복 저장 불가)
+/// 추천 제품이 0개인 경우도 정상 완료 결과로 저장
+model Recommendation {
+  id       String            @id @default(uuid(7)) @db.VarChar(36)
+  jobId    String            @unique @db.VarChar(36)
+  job      RecommendationJob @relation(fields: [jobId], references: [id])
+  memberId String            @db.VarChar(36)
+  member   Member            @relation(fields: [memberId], references: [id])
+
+  track   RecommendationTrack
+  summary String              @db.Text
+
+  /// 추천 당시 화장품 스냅샷 [{productId, brand, name, category, imageUrl, keyIngredients, reason, reasonDetails, score}]
+  recommendedProducts   Json
+  /// 추천 당시 향수 스냅샷 [{fragranceId, brand, name, family, concentration, imageUrl, notes, reason, score}]
+  recommendedFragrances Json
+  /// string[] — 결과 전체의 근거 (예: "기피 성분(알코올)이 확인된 제품 제외")
+  reasons               Json
+  /// [{id, pair, pairLabels, title, message, severity, source, confidence}]
+  cautions              Json
+  /// 선호 조건 완화 단계 (0 = 완화 없음). 기피 성분은 어떤 단계에서도 완화하지 않음
+  relaxationLevel       Int     @default(0)
+  /// string[] — 결과가 비었을 때 후보를 걸러낸 조건
+  blockedBy             Json?
+  /// 샘플 · Mock 데이터 여부
+  isSample              Boolean @default(false)
+
+  createdAt DateTime @default(now()) @db.DateTime(3)
+
+  feedbacks Feedback[]
+
+  @@index([memberId, createdAt])
+  @@map("recommendations")
+}
+
+/// 추천 결과 피드백 — 회원당 추천 결과별 1개 (다시 보내면 갱신)
+model Feedback {
+  id               String         @id @default(uuid(7)) @db.VarChar(36)
+  memberId         String         @db.VarChar(36)
+  member           Member         @relation(fields: [memberId], references: [id])
+  recommendationId String         @db.VarChar(36)
+  recommendation   Recommendation @relation(fields: [recommendationId], references: [id])
+
+  rating  FeedbackRating
+  comment String?        @db.VarChar(500)
+
+  createdAt DateTime @default(now()) @db.DateTime(3)
+  updatedAt DateTime @updatedAt @db.DateTime(3)
+
+  @@unique([memberId, recommendationId])
+  @@index([recommendationId])
+  @@map("feedbacks")
+}

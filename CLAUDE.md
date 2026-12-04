@@ -36,8 +36,15 @@ AI 맞춤 화장품 · 향수 추천 플랫폼. 프론트엔드 + NestJS 백엔�
 - **백엔드 작업과 디자인 수정은 가능하면 별도 커밋**으로 나눈다.
 - `.env`, 키 파일은 절대 커밋하지 않는다(`.env.example`만).
 
+## 데이터베이스 (MySQL 8.4 · Prisma 7)
+- 설계 기준은 `docs/DATABASE_SCHEMA.md`. 스키마를 바꾸면 Migration(`npm run prisma:migrate -- --name …`)을 만들고 Git으로 관리한다.
+- **`prisma migrate reset` · `db push --force-reset` · `--accept-data-loss`, DB · 테이블 DROP 등 데이터가 사라지는 작업은 반드시 사용자에게 먼저 확인**한다. 기존 데이터를 강제 초기화하지 않는다.
+- 삭제 정책이 확정되지 않은 관계에 Cascade Delete를 임의로 넣지 않는다.
+- 로컬 MySQL은 포터블 설치(`%USERPROFILE%\.musely`)이며 `npm run db:start`로 켠다. DB 비밀번호는 `backend/.env` · `.musely/mysql-root.txt`에만 있고 커밋하지 않는다.
+- UI는 DB 구조를 직접 알지 않는다(화면 ← API DTO ← 서비스 변환 ← Prisma 모델). 디자인 변경으로 필드가 필요하면 영향 범위부터 확인한다.
+
 ## 데이터 · 보안 원칙
-- 기피 성분(avoidIngredients)은 추천에서 **어떤 경우에도 자동 완화하지 않는 하드 필터**.
+- 기피 성분(avoidIngredients)은 추천에서 **어떤 경우에도 자동 완화하지 않는 하드 필터**. 성분 정보가 없는 제품(UNKNOWN)은 기피 성분이 있는 사용자에게 추천하지 않는다.
 - 회원 개인 데이터는 요청 본문의 userId가 아니라 **인증된 JWT의 회원**으로만 조회한다. 명칭은 `Member`로 통일(User 혼용 금지).
 - 오류 응답에 스택 · 비밀번호 · 토큰 · 내부 메시지를 넣지 않는다.
 

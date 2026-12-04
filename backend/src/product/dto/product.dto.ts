@@ -6,8 +6,8 @@ import {
   IsIn,
   IsOptional,
   IsString,
-  IsUrl,
   Length,
+  Matches,
   MaxLength,
   ValidateIf,
   ValidateNested,
@@ -26,6 +26,16 @@ export const PRODUCT_CATEGORIES = [
   'cleanser',
   'sunscreen',
 ] as const;
+
+/** prisma IngredientDataStatus 와 동일 */
+export const INGREDIENT_DATA_STATUSES = [
+  'UNKNOWN',
+  'SAMPLE',
+  'VERIFIED',
+] as const;
+
+/** 절대 URL 또는 프론트엔드 정적 경로(/images/...) */
+export const IMAGE_URL_PATTERN = /^(https?:\/\/\S+|\/\S+)$/;
 
 /**
  * 성분 한 줄 — 이름 + 기피/액티브 코드 연결
@@ -59,20 +69,21 @@ export class IngredientDto {
 }
 
 export class ProductResponseDto {
-  @ApiProperty({ example: 'prd_01JD7K2Q8R' })
-  id: string;
+  @ApiProperty({ example: '0193a5f2-7c1e-7b3a-9f4e-2d8c1a6b5e70' }) id: string;
+  @ApiProperty({ example: '카밍 배리어 세럼' }) name: string;
+  @ApiProperty({ example: 'Atelier Calme' }) brand: string;
+  @ApiProperty({ enum: PRODUCT_CATEGORIES, example: 'serum' }) category: string;
 
-  @ApiProperty({ example: '카밍 배리어 세럼' })
-  name: string;
+  @ApiProperty({
+    type: [IngredientDto],
+    nullable: true,
+    description:
+      'null = 성분 정보 없음(UNKNOWN). [] 와 다름 — 확인되지 않은 제품은 기피 성분이 있는 사용자에게 추천하지 않음',
+  })
+  ingredients: IngredientDto[] | null;
 
-  @ApiProperty({ example: 'Atelier Calme' })
-  brand: string;
-
-  @ApiProperty({ enum: PRODUCT_CATEGORIES, example: 'serum' })
-  category: string;
-
-  @ApiProperty({ type: [IngredientDto] })
-  ingredients: IngredientDto[];
+  @ApiProperty({ enum: INGREDIENT_DATA_STATUSES, example: 'VERIFIED' })
+  ingredientDataStatus: string;
 
   @ApiProperty({
     type: [String],
@@ -89,17 +100,16 @@ export class ProductResponseDto {
   description: string | null;
 
   @ApiProperty({
-    example: 'https://cdn.musely.app/products/serum.jpg',
+    example: '/images/serum-marble.jpg',
     nullable: true,
     type: String,
   })
   imageUrl: string | null;
 
-  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' })
-  createdAt: string;
-
-  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' })
-  updatedAt: string;
+  @ApiProperty({ example: false, description: '가상의 테스트 제품 여부' })
+  isSample: boolean;
+  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' }) createdAt: string;
+  @ApiProperty({ example: '2026-12-04T09:00:00.000Z' }) updatedAt: string;
 }
 
 export class CreateProductDto {
@@ -117,12 +127,26 @@ export class CreateProductDto {
   @IsIn(PRODUCT_CATEGORIES)
   category: string;
 
-  @ApiProperty({ type: [IngredientDto] })
+  @ApiPropertyOptional({
+    type: [IngredientDto],
+    nullable: true,
+    description: '모르면 null 또는 생략 (UNKNOWN)',
+  })
+  @ValidateIf((_, v) => v !== undefined && v !== null)
   @IsArray()
   @ArrayMaxSize(200)
   @ValidateNested({ each: true })
   @Type(() => IngredientDto)
-  ingredients: IngredientDto[];
+  ingredients?: IngredientDto[] | null;
+
+  @ApiPropertyOptional({
+    enum: INGREDIENT_DATA_STATUSES,
+    description:
+      '생략 시: 성분이 있으면 VERIFIED가 아니라 관리자가 지정해야 함 (서비스에서 검증 · STEP 07-2)',
+  })
+  @IsOptional()
+  @IsIn(INGREDIENT_DATA_STATUSES)
+  ingredientDataStatus?: string;
 
   @ApiProperty({ type: [String], example: ['판테놀', '세라마이드 NP'] })
   @IsArray()
@@ -147,7 +171,10 @@ export class CreateProductDto {
     type: String,
   })
   @ValidateIf((_, v) => v !== undefined && v !== null)
-  @IsUrl({ require_protocol: true })
+  @Matches(IMAGE_URL_PATTERN, {
+    message: 'imageUrl must be an http(s) URL or a path starting with /',
+  })
+  @MaxLength(500)
   imageUrl?: string | null;
 }
 
@@ -174,15 +201,8 @@ export class ProductListQueryDto extends PaginationQueryDto {
 }
 
 export class ProductListResponseDto {
-  @ApiProperty({ type: [ProductResponseDto] })
-  items: ProductResponseDto[];
-
-  @ApiProperty({ example: 42 })
-  total: number;
-
-  @ApiProperty({ example: 1 })
-  page: number;
-
-  @ApiProperty({ example: 20 })
-  limit: number;
+  @ApiProperty({ type: [ProductResponseDto] }) items: ProductResponseDto[];
+  @ApiProperty({ example: 42 }) total: number;
+  @ApiProperty({ example: 1 }) page: number;
+  @ApiProperty({ example: 20 }) limit: number;
 }

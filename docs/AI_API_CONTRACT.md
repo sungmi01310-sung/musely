@@ -115,7 +115,60 @@ NestJS는 **프론트엔드가 폴링할 때만** 1회 호출한다(약 1초 간
 11. **인증** — NestJS → ai-core 호출에 서비스 간 인증(API Key 헤더 등)을 둘지. 💡 운영 환경에서는 `X-Internal-Api-Key` 같은 헤더 제안.
 12. **시간 제한** — NestJS 호출 타임아웃은 `AI_SERVICE_TIMEOUT_MS`(기본 5초, 요청 1회당). 전체 Job 처리 시간 목표(예: 10초 이내)도 합의 필요.
 
-## 5. NestJS 쪽 구현 현황
+### STEP 07-1(DB 구축) 이후 추가된 협의 항목
+13. **카탈로그를 ai-core에 전달하는 방법** — 제품 · 향수 원본은 NestJS의 MySQL에 있다. ai-core가 **MySQL에 직접 접근하는 방식은 확정하지 않았다.** 후보:
+    - (a) NestJS가 카탈로그 조회 API(내부용)를 제공하고 ai-core가 주기적으로 받아 Vector DB에 인덱싱
+    - (b) NestJS가 제품 변경 시 ai-core 인덱싱 API를 호출(push)
+    - (c) 읽기 전용 DB 계정 공유 — 결합도가 높아 💡 비권장
+14. **성분 데이터 형식** — 현재 `{ name, avoidCode?, activeCode? }[]`. INCI 영문명 · 동의어(예: "에탄올" = 알코올) · 성분 사전을 누가 관리할지, 관계형 테이블로 전환할지(`DATABASE_SCHEMA.md` §6).
+15. **성분 정보가 없는 제품(`ingredientDataStatus = UNKNOWN`)** — 💡 기피 성분이 하나라도 있는 사용자에게는 후보에서 **제외**(확인할 수 없으므로). ai-core도 같은 규칙을 적용할지.
+16. **샘플 데이터** — seed의 가상 제품(`isSample = true`, `SAMPLE`)을 ai-core 개발용 인덱스에 넣을지, 운영 인덱스에서는 반드시 제외.
+17. **`itemId` = NestJS DB의 `products.id` / `fragrances.id`** (UUID v7 문자열, seed는 `sample-cos-01` 형태) 로 통일 제안 (§4 #6).
+
+## 5. 공유 데이터 구조 (NestJS DB 기준 · STEP 07-1)
+
+> 원본: `backend/prisma/schema.prisma`, 상세: `docs/DATABASE_SCHEMA.md`. ai-core에 보내는 요청은 §2 형식이며, 아래는 그 값의 출처 · 의미를 설명한다.
+
+### Enum
+| 이름 | 값 | 비고 |
+|---|---|---|
+| 추천 유형 | DB `COSMETIC · FRAGRANCE · BOTH` → ai-core `track` `cosmetic · fragrance · both` | NestJS가 변환 |
+| Job 상태 | `PENDING · RUNNING · DONE · FAILED` | ai-core와 동일 |
+| 피부 타입 | `dry · oily · combination · sensitive` | |
+| 사용 상황 | `daily · office · date · special` (또는 null) | |
+| 성분 데이터 상태 | `UNKNOWN · SAMPLE · VERIFIED` | §4 #15 |
+
+### BeautyProfile (요청 시 `profileSnapshot`으로 고정)
+```jsonc
+{ "skinType": "combination", "concerns": ["acne"], "avoidIngredients": ["alcohol", "실리콘"],
+  "currentActives": ["retinol"], "preferredScentFamilies": ["woody"], "occasion": null }
+// avoidIngredients: 기본 코드(alcohol · fragrance · paraben · essential_oil) + 사용자가 직접 입력한 성분명
+// preferredScentFamilies = [] 이고 occasion = null 이면 향 단계를 건너뛴 사용자 → track은 cosmetic
+```
+
+### 화장품 (products)
+```jsonc
+{ "id": "…", "name": "…", "brand": "…", "category": "serum",
+  "ingredients": [{ "name": "변성알코올", "avoidCode": "alcohol" }, { "name": "레티날", "activeCode": "retinol" }] | null,
+  "ingredientDataStatus": "VERIFIED", "keyIngredients": ["…"], "description": "…", "imageUrl": "…", "isSample": false }
+```
+
+### 향수 (fragrances) — 노트와 성분은 다른 정보
+```jsonc
+{ "id": "…", "name": "…", "brand": "…", "scentFamilies": ["woody", "musk"], "concentration": "오 드 퍼퓸",
+  "topNotes": ["베르가못"], "heartNotes": ["아이리스"], "baseNotes": ["샌달우드"],   // 향의 분위기 (검색 · 설명용)
+  "occasions": ["daily"],
+  "ingredients": [{ "name": "변성알코올", "avoidCode": "alcohol" }, { "name": "향료", "avoidCode": "fragrance" }] | null,  // 기피 성분 필터용
+  "ingredientDataStatus": "SAMPLE" }
+```
+
+### RecommendationJob · Recommendation (NestJS 저장 형식)
+- Job: `id`(= API jobId), `memberId`, `profileId`, `profileSnapshot`, `track`, `status`, `aiJobId`(ai-core jobId), `errorCode`, `completedAt`
+- Recommendation(Job당 1개): `summary`, `recommendedProducts[]`, `recommendedFragrances[]`(당시 제품 정보 + 추천 이유 스냅샷), `reasons[]`, `cautions[]`, `relaxationLevel`, `blockedBy`
+- ai-core `result` → 저장 시 매핑: `cosmetic[] → recommendedProducts`(`itemId → productId`, `note → reason`, 이미지 · 주요 성분은 DB로 보강), `fragrance[] → recommendedFragrances`, `cautions → cautions`(id 부여)
+
+## 6. NestJS 쪽 구현 현황
 - `AiClient`(abstract class) · `MockAiClient` · `HttpAiClient` · `ai-job.mapper` — STEP 06 ✅ (단위 테스트 포함)
 - `AI_CLIENT=http` + `AI_SERVICE_URL=https://musely-ai-core-mock.onrender.com`으로 mock 서버 호출 확인 ✅
-- 추천 Job 저장 · 결과 저장 · 이중 검사 — STEP 07~09 ⏳
+- MySQL 스키마(Job · 결과 · 카탈로그) — STEP 07-1 ✅
+- 추천 Job 저장 · 결과 저장 · 이중 검사 — STEP 07-2~09 ⏳
